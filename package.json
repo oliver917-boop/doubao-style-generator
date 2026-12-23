@@ -1,0 +1,9 @@
+{
+  "name": "doubao-style-generator",
+  "version": "1.0.0",
+  "private": true,
+  "description": "豆包体生成器：把一句正常中文改写成豆包体，原意不变。",
+  "scripts": {
+    "start": "python3 server.py --open --host 127.0.0.1 --port 8766"
+  }
+}
