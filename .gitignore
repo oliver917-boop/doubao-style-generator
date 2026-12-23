@@ -1,6 +1,8 @@
 data/settings.json
+data/history.json
 .env
 __pycache__/
 *.pyc
 .venv/
 venv/
+release/

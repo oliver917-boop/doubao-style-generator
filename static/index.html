@@ -9,18 +9,28 @@
   <body>
     <div class="page">
       <header class="top">
-        <div>
+        <img class="mascot" src="/doubao-sticker.png" alt="别逗你豆姐笑了" width="120" height="120" />
+        <div class="title-block">
           <p class="eyebrow">doubao-style-generator</p>
           <h1>豆包体生成器</h1>
-          <p class="lead">输入一句正常的中文，改写成豆包体。原意、事实、数字、否定和不确定说法尽量保留。</p>
+          <p class="lead">两个场景：把你想说的话改成豆包体，或按豆包的答法回一个提问。</p>
         </div>
-        <button type="button" class="ghost" id="open-settings">设置</button>
+        <div class="top-actions">
+          <button type="button" class="ghost" id="open-history">历史</button>
+          <button type="button" class="ghost" id="open-settings">设置</button>
+        </div>
       </header>
 
       <p class="status" id="key-status" role="status">正在检查密钥…</p>
 
       <main class="card">
-        <label for="source">原文</label>
+        <div class="modes" role="group" aria-label="场景">
+          <button type="button" id="mode-rewrite" aria-pressed="true">改写观点</button>
+          <button type="button" id="mode-reply" aria-pressed="false">回复提问</button>
+        </div>
+        <p class="hint mode-hint" id="mode-hint"></p>
+
+        <label for="source" id="source-label">原文</label>
         <textarea
           id="source"
           rows="5"
@@ -37,7 +47,7 @@
 
         <section class="result" id="result-panel" hidden>
           <div class="result-head">
-            <h2>改写结果</h2>
+            <h2 id="result-title">改写结果</h2>
             <span class="badge" id="result-badge"></span>
           </div>
           <p class="notice" id="result-notice" hidden></p>
@@ -51,6 +61,17 @@
     </div>
 
     <div class="drawer-backdrop" id="settings-backdrop" hidden></div>
+    <aside class="drawer history-drawer" id="history-drawer" hidden aria-labelledby="history-title">
+      <div class="drawer-head">
+        <h2 id="history-title">历史记录</h2>
+        <button type="button" class="ghost" id="close-history">关闭</button>
+      </div>
+      <p class="drawer-lead">用通义千问生成过的输入和回复会留在这里。模拟结果不保存。记录只在这台电脑上。</p>
+      <label for="history-query">查找</label>
+      <input id="history-query" type="search" autocomplete="off" spellcheck="false" placeholder="搜索输入或回复" />
+      <p class="hint" id="history-status"></p>
+      <div id="history-list"></div>
+    </aside>
     <aside class="drawer" id="settings-drawer" hidden aria-labelledby="settings-title">
       <div class="drawer-head">
         <h2 id="settings-title">设置</h2>

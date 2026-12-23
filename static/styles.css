@@ -37,7 +37,26 @@ body {
   display: flex;
   justify-content: space-between;
   gap: 16px;
-  align-items: flex-start;
+  align-items: center;
+}
+
+.mascot {
+  width: 120px;
+  height: 120px;
+  flex: 0 0 auto;
+  object-fit: contain;
+  display: block;
+}
+
+.title-block {
+  flex: 1;
+  min-width: 0;
+}
+
+.top-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
 }
 
 .eyebrow {
@@ -89,6 +108,26 @@ h1 {
 
 .card {
   padding: 20px;
+}
+
+.modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.modes button {
+  background: #f3ebe0;
+  color: var(--ink);
+}
+
+.modes button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.mode-hint {
+  margin: 10px 0 16px;
 }
 
 label {
@@ -226,8 +265,58 @@ pre {
   top: 16px;
   right: 16px;
   width: min(380px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
   padding: 18px;
   z-index: 3;
+}
+
+.history-drawer {
+  width: min(460px, calc(100vw - 32px));
+}
+
+.history-item {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.history-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.history-open:hover {
+  color: var(--accent);
+}
+
+.history-meta {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.history-snippet {
+  margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.5;
+}
+
+.history-detail {
+  margin-top: 10px;
+}
+
+.history-detail h3 {
+  margin: 10px 0 4px;
+  font-size: 14px;
 }
 
 .drawer-head {

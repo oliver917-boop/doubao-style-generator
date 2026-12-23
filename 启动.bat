@@ -1,49 +1,17 @@
 @echo off
+chcp 65001 >nul
 cd /d "%~dp0"
-title ¶¹°üÌåÉú³ÉÆ÷
-echo ¶¹°üÌåÉú³ÉÆ÷
-echo.
-
-if not exist "%~dp0server.py" goto missing_files
-if not exist "%~dp0scripts\start.ps1" goto missing_files
-if not exist "%~dp0static\index.html" goto missing_files
-if not exist "%~dp0prompts\system.txt" goto missing_files
-if not exist "%~dp0README.md" goto missing_files
-
-where powershell >nul 2>nul
-if errorlevel 1 goto missing_powershell
-
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start.ps1"
-set "ERR=%ERRORLEVEL%"
-if not "%ERR%"=="0" goto failed
-
-echo.
-echo ¿ÉÒÔ¹Ø±Õ±¾´°¿Ú¡£
-pause
+if not exist ".venv\Scripts\pythonw.exe" (
+  echo æ­£åœ¨å‡†å¤‡è¿è¡Œç¯å¢ƒï¼Œç¬¬ä¸€æ¬¡ä¼šç¨ä¹…...
+  py -3 -m venv .venv
+  if errorlevel 1 goto fail
+  ".venv\Scripts\python.exe" -m pip install -r "%~dp0requirements.txt"
+  if errorlevel 1 goto fail
+)
+start "" "%~dp0.venv\Scripts\pythonw.exe" "%~dp0app.py"
 exit /b 0
 
-:missing_files
-echo Æô¶¯Ê§°Ü£ºÕÒ²»µ½³ÌĞòÎÄ¼ş¡£
-echo.
-echo ÇëÏÈ½âÑ¹Õû¸öÎÄ¼ş¼Ğ£¬ÔÙ´ò¿ª½âÑ¹ºóÎÄ¼ş¼ĞÀïµÄ Æô¶¯.bat¡£
-echo ²»Òªµ¥¶À´ò¿ª¡¢¸´ÖÆ»òÏÂÔØÕâÒ»¸ö bat ÎÄ¼ş¡£
-echo ÍêÕûÎÄ¼ş¼ĞÀïÓ¦Í¬Ê±ÓĞ£ºÆô¶¯.bat¡¢scripts¡¢server.py¡¢static¡¢prompts¡¢README.md¡£
-echo.
-echo µ±Ç°Ä¿Â¼£º%CD%
-echo.
-pause
-exit /b 1
-
-:missing_powershell
-echo Æô¶¯Ê§°Ü£ºÕâÌ¨µçÄÔÕÒ²»µ½ PowerShell£¬ÎŞ·¨¼ÌĞøÆô¶¯¡£
-echo.
-pause
-exit /b 1
-
-:failed
-echo.
-echo Æô¶¯Ê§°Ü¡£Çë¿´ÉÏÃæµÄÖĞÎÄËµÃ÷¡£
-echo Èç¹û´°¿ÚÄÚÈİ¿´²»Çå£¬ÇëÈ·ÈÏÒÑ¾­½âÑ¹Õû¸öÎÄ¼ş¼Ğ£¬²¢ÇÒ±¾»úÒÑ°²×° Python 3.10 »ò¸üĞÂ°æ±¾¡£
-echo.
+:fail
+echo ç¯å¢ƒæ²¡æœ‰å‡†å¤‡å¥½ã€‚è¯·åœ¨è¿™ä¸ªæ–‡ä»¶å¤¹æ‰“å¼€å‘½ä»¤è¡Œï¼Œè¿è¡Œ py -3 app.py æŸ¥çœ‹åŸå› ã€‚
 pause
 exit /b 1

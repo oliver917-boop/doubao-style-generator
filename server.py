@@ -6,23 +6,46 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import stat
 import sys
 import threading
+import uuid
+from datetime import datetime
 import urllib.error
 import urllib.request
-import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-APP_DIR = Path(__file__).resolve().parent
-STATIC_DIR = APP_DIR / "static"
-DATA_DIR = APP_DIR / "data"
+
+def bundle_dir() -> Path:
+    """Folder that holds the page and the prompts."""
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS"))
+    return Path(__file__).resolve().parent
+
+
+def install_dir() -> Path:
+    """Folder the user launched. Settings and history are written here."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+_BUNDLE = bundle_dir()
+_INSTALL = install_dir()
+STATIC_DIR = _BUNDLE / "static"
+DATA_DIR = _INSTALL / "data"
 SETTINGS_PATH = DATA_DIR / "settings.json"
-PROMPT_PATH = APP_DIR / "prompts" / "system.txt"
-ENV_PATH = APP_DIR / ".env"
+HISTORY_PATH = DATA_DIR / "history.json"
+MAX_HISTORY = 200
+PROMPT_PATHS = {
+    "rewrite": _BUNDLE / "prompts" / "system.txt",
+    "reply": _BUNDLE / "prompts" / "reply.txt",
+}
+ENV_PATH = _INSTALL / ".env"
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8766
@@ -33,6 +56,7 @@ REQUEST_TIMEOUT_SEC = 90
 MAX_INPUT_CHARS = 4000
 
 _settings_lock = threading.Lock()
+_history_lock = threading.Lock()
 
 
 def load_dotenv(path: Path) -> None:
@@ -53,8 +77,12 @@ def load_dotenv(path: Path) -> None:
             os.environ[key] = value
 
 
-def read_system_prompt() -> str:
-    return PROMPT_PATH.read_text(encoding="utf-8").strip()
+def normalize_mode(value: Any) -> str:
+    return "reply" if value == "reply" else "rewrite"
+
+
+def read_system_prompt(mode: str) -> str:
+    return PROMPT_PATHS[mode].read_text(encoding="utf-8").strip()
 
 
 def _empty_settings() -> dict[str, str]:
@@ -86,6 +114,77 @@ def save_settings_file(api_key: str, model: str) -> None:
     os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)
     tmp.replace(SETTINGS_PATH)
     os.chmod(SETTINGS_PATH, stat.S_IRUSR | stat.S_IWUSR)
+
+
+def load_history() -> list[dict[str, str]]:
+    if not HISTORY_PATH.is_file():
+        return []
+    try:
+        data = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    items: list[dict[str, str]] = []
+    for raw in data:
+        if not isinstance(raw, dict):
+            continue
+        item_id = raw.get("id")
+        created_at = raw.get("createdAt")
+        mode = raw.get("mode")
+        source = raw.get("input")
+        output = raw.get("output")
+        model = raw.get("model")
+        if not all(isinstance(value, str) for value in (item_id, created_at, source, output, model)):
+            continue
+        if mode not in ("rewrite", "reply"):
+            continue
+        items.append(
+            {
+                "id": item_id,
+                "createdAt": created_at,
+                "mode": mode,
+                "input": source,
+                "output": output,
+                "model": model,
+            }
+        )
+    return items
+
+
+def save_history(items: list[dict[str, str]]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = HISTORY_PATH.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(items, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)
+    tmp.replace(HISTORY_PATH)
+    os.chmod(HISTORY_PATH, stat.S_IRUSR | stat.S_IWUSR)
+
+
+def append_history(mode: str, source: str, output: str, model: str) -> dict[str, str]:
+    record = {
+        "id": uuid.uuid4().hex,
+        "createdAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "mode": mode,
+        "input": source,
+        "output": output,
+        "model": model,
+    }
+    with _history_lock:
+        items = load_history()
+        items.insert(0, record)
+        save_history(items[:MAX_HISTORY])
+    return record
+
+
+def delete_history(item_id: str) -> bool:
+    with _history_lock:
+        items = load_history()
+        kept = [item for item in items if item["id"] != item_id]
+        if len(kept) == len(items):
+            return False
+        save_history(kept)
+    return True
 
 
 def key_hint(api_key: str) -> str:
@@ -152,11 +251,93 @@ def public_status() -> dict[str, Any]:
     }
 
 
+# 每次改写指定一种开头和一种编号，避免总是同一句套话。
+_REWRITE_OPENINGS: tuple[tuple[str, str, str], ...] = (
+    (
+        "平实入口",
+        "用口语把话先放平，例如「先把这句话说清楚。」不要出现「核心结论」，也不要堆「最」。",
+        "先把这句话说清楚。",
+    ),
+    (
+        "换个讲法",
+        "用「我想换个讲法」或「这话可以换个角度说」起头。不要用「核心结论先放前面」。",
+        "我想换个讲法。",
+    ),
+    (
+        "轻轻设问",
+        "用一句设问把观点引出来，马上自己接上，不要真的向用户提问。例如「这话难在哪？其实就一句。」",
+        "这话难在哪？其实就一句。",
+    ),
+    (
+        "先交给听众",
+        "用「你听完只要记住」或「咱们先把结论搁这儿」起头。",
+        "你听完只要记住这一句。",
+    ),
+    (
+        "直白宣布",
+        "可以连用三个到五个「最」，但不要照抄「我用最直白、最不绕弯子的话讲给你听」。第一句不要用「核心结论先放前面」。",
+        "我用最明白、最不兜圈子的话说一遍。",
+    ),
+    (
+        "结论换词",
+        "把结论放在第一句，用「说到底就这句」或「重点只有一个」。不要写「核心结论先放前面」。",
+        "说到底就这句。",
+    ),
+)
+_REWRITE_LISTS: tuple[tuple[str, str], ...] = (
+    ("数字", "分点用「1.」「2.」「3.」。"),
+    ("第一", "分点用「第一」「第二」「第三」，不要用阿拉伯数字。"),
+    ("一是", "分点用「一是」「二是」「三是」。"),
+)
+
+
+def pick_rewrite_shape() -> tuple[str, str, str, str, str]:
+    """Return opening name, instruction, sample line, list name, list instruction."""
+    name, instruction, sample = random.choice(_REWRITE_OPENINGS)
+    list_name, list_instruction = random.choice(_REWRITE_LISTS)
+    return name, instruction, sample, list_name, list_instruction
+
+
 def mock_rewrite(text: str) -> str:
     original = text.strip()
+    _name, _instruction, sample, list_name, _list_instruction = pick_rewrite_shape()
+    if list_name == "数字":
+        points = (
+            f"1. 这句话要说的就是：{original}\n"
+            "2. 换个说法，信息还是这一句，没有另外的事实。\n"
+            "3. 所以带走的还是原话，只是被摊开了。"
+        )
+    elif list_name == "第一":
+        points = (
+            f"第一，要说的就是：{original}\n"
+            "第二，换个说法，还是这一句，没有加进别的事实。\n"
+            "第三，所以记住的还是原话。"
+        )
+    else:
+        points = (
+            f"一是，这句话就是：{original}\n"
+            "二是，再说一遍，也没有新的数字、人名或建议。\n"
+            "三是，讲完还是落回这一句。"
+        )
     return (
-        "核心结论先放前面。我用最直白、最不绕弯子的话告诉你："
-        + original
+        f"{sample}\n\n"
+        f"先说结论：{original}\n\n"
+        "下面这几点是把同一句话摊开，不另加事实。\n"
+        f"{points}\n\n"
+        f"一句话总结：{original}\n\n"
+        "这是模拟改写，没有调用通义千问。"
+    )
+
+
+def mock_reply(text: str) -> str:
+    question = text.strip()
+    return (
+        "核心结论先放前面。我用最直白、最不绕弯子的话讲给你听。\n\n"
+        "先说结论：这是一条模拟回复，没有调用通义千问，所以我不会假装已经回答「"
+        + question
+        + "」。\n\n"
+        "真去回答的时候，我会分三点说：先给判断，再把表面和底下拆开，最后收成一句能拿走的话。\n\n"
+        "一句话总结：要看豆包体怎么答这个问题，请配置密钥后点「生成豆包体回复」。需要我展开细说吗？"
     )
 
 
@@ -184,19 +365,33 @@ def extract_message_text(payload: dict[str, Any]) -> str:
     raise ValueError("模型没有返回可用正文")
 
 
-def call_qwen(text: str, api_key: str, model: str) -> str:
-    body = {
+def call_qwen(text: str, api_key: str, model: str, mode: str) -> str:
+    temperature = None
+    if mode == "reply":
+        user_content = (
+            "请用豆包体直接回答下面这个问题。只输出回复正文，不要解释规则。\n\n提问：\n"
+            + text
+        )
+    else:
+        name, instruction, _sample, _list_name, list_instruction = pick_rewrite_shape()
+        temperature = 0.9
+        user_content = (
+            "请把下面这段话改写成豆包体。只输出改写后的正文，不要解释规则。\n\n"
+            f"这一次的开头类型是「{name}」。{instruction}\n"
+            f"{list_instruction}不要换成别的开头类型，也不要换成别的编号。\n\n"
+            "原文：\n"
+            + text
+        )
+    body: dict[str, Any] = {
         "model": model,
         "messages": [
-            {"role": "system", "content": read_system_prompt()},
-            {
-                "role": "user",
-                "content": "请把下面这段话改写成豆包体。只输出改写后的正文，不要解释规则。\n\n原文：\n"
-                + text,
-            },
+            {"role": "system", "content": read_system_prompt(mode)},
+            {"role": "user", "content": user_content},
         ],
         "enable_thinking": False,
     }
+    if temperature is not None:
+        body["temperature"] = temperature
     request = urllib.request.Request(
         CHAT_URL,
         data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -288,6 +483,9 @@ class AppHandler(SimpleHTTPRequestHandler):
         if path == "/api/settings":
             self._send_json(200, public_status())
             return
+        if path == "/api/history":
+            self._send_json(200, {"ok": True, "items": load_history()})
+            return
         if path == "/":
             self.path = "/index.html"
         super().do_GET()
@@ -346,6 +544,21 @@ class AppHandler(SimpleHTTPRequestHandler):
             return
         self._send_json(404, {"ok": False, "error": "没有这个接口"})
 
+    def do_DELETE(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        prefix = "/api/history/"
+        if not path.startswith(prefix) or "/" in path[len(prefix) :]:
+            self._send_json(404, {"ok": False, "error": "没有这个接口"})
+            return
+        item_id = path[len(prefix) :]
+        if not item_id:
+            self._send_json(404, {"ok": False, "error": "没有这条记录"})
+            return
+        if not delete_history(item_id):
+            self._send_json(404, {"ok": False, "error": "没有这条记录"})
+            return
+        self._send_json(200, {"ok": True})
+
     def _handle_rewrite(self) -> None:
         try:
             data = self._read_json()
@@ -354,8 +567,10 @@ class AppHandler(SimpleHTTPRequestHandler):
             return
 
         text = data.get("text")
+        mode = normalize_mode(data.get("mode"))
+        empty_error = "请先输入对方的提问。" if mode == "reply" else "请先输入一句中文。"
         if not isinstance(text, str) or not text.strip():
-            self._send_json(400, {"ok": False, "error": "请先输入一句中文。"})
+            self._send_json(400, {"ok": False, "error": empty_error})
             return
         text = text.strip()
         if len(text) > MAX_INPUT_CHARS:
@@ -364,6 +579,7 @@ class AppHandler(SimpleHTTPRequestHandler):
 
         want_mock = data.get("mock") is True
         cfg = resolve_config()
+        produced = mock_reply(text) if mode == "reply" else mock_rewrite(text)
 
         if want_mock:
             self._send_json(
@@ -371,7 +587,8 @@ class AppHandler(SimpleHTTPRequestHandler):
                 {
                     "ok": True,
                     "mock": True,
-                    "rewritten": mock_rewrite(text),
+                    "mode": mode,
+                    "rewritten": produced,
                     "original": text,
                     "provider": "mock",
                     "providerLabel": "模拟",
@@ -387,6 +604,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                 {
                     "ok": False,
                     "code": "missing_key",
+                    "mode": mode,
                     "error": "还没有配置通义千问 API Key。请到设置里填写，或设置环境变量 DASHSCOPE_API_KEY。当前不会调用真实模型。",
                     "hasApiKey": False,
                     "mock": False,
@@ -395,7 +613,7 @@ class AppHandler(SimpleHTTPRequestHandler):
             return
 
         try:
-            rewritten = call_qwen(text, cfg["apiKey"], cfg["model"])
+            rewritten = call_qwen(text, cfg["apiKey"], cfg["model"], mode)
         except Exception as exc:  # noqa: BLE001
             self._send_json(
                 502,
@@ -409,17 +627,25 @@ class AppHandler(SimpleHTTPRequestHandler):
             )
             return
 
+        history_id = ""
+        try:
+            history_id = append_history(mode, text, rewritten, cfg["model"])["id"]
+        except OSError:
+            history_id = ""
+
         self._send_json(
             200,
             {
                 "ok": True,
                 "mock": False,
+                "mode": mode,
                 "rewritten": rewritten,
                 "original": text,
                 "provider": "qwen",
                 "providerLabel": "通义千问",
                 "model": cfg["model"],
                 "notice": "",
+                "historyId": history_id,
             },
         )
 
@@ -468,34 +694,35 @@ class AppHandler(SimpleHTTPRequestHandler):
         )
 
 
+def create_server(host: str, port: int) -> ThreadingHTTPServer:
+    load_dotenv(ENV_PATH)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if not STATIC_DIR.is_dir():
+        raise SystemExit("找不到 static 目录")
+    missing_prompts = [path.name for path in PROMPT_PATHS.values() if not path.is_file()]
+    if missing_prompts:
+        raise SystemExit("找不到提示词：" + "、".join(missing_prompts))
+    try:
+        return ThreadingHTTPServer((host, port), AppHandler)
+    except OSError as exc:
+        raise SystemExit(
+            f"无法在 {host}:{port} 启动。端口可能已被占用。请先关闭已打开的豆包体生成器窗口，或换一个端口。"
+        ) from exc
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="豆包体生成器本机服务")
     parser.add_argument("--host", default=os.environ.get("HOST", DEFAULT_HOST))
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", DEFAULT_PORT)))
-    parser.add_argument("--open", action="store_true", help="启动后打开浏览器")
     return parser.parse_args()
 
 
 def main() -> None:
-    load_dotenv(ENV_PATH)
     args = parse_args()
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if not STATIC_DIR.is_dir():
-        raise SystemExit("找不到 static 目录")
-    if not PROMPT_PATH.is_file():
-        raise SystemExit("找不到改写提示词 prompts/system.txt")
-
-    try:
-        server = ThreadingHTTPServer((args.host, args.port), AppHandler)
-    except OSError as exc:
-        raise SystemExit(
-            f"无法在 {args.host}:{args.port} 启动。端口可能已被占用。请先关闭已打开的豆包体生成器窗口，或换一个端口。"
-        ) from exc
+    server = create_server(args.host, args.port)
     url = f"http://{args.host}:{args.port}/"
-    print(f"豆包体生成器已启动：{url}", flush=True)
-    print("页面不会持有通义千问密钥。密钥只由本机服务读取。", flush=True)
-    if args.open:
-        threading.Timer(0.4, lambda: webbrowser.open(url)).start()
+    print(f"豆包体生成器服务已启动：{url}", flush=True)
+    print("桌面窗口请运行 app.py，或双击 启动.bat。", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
