@@ -285,9 +285,9 @@ _REWRITE_OPENINGS: tuple[tuple[str, str, str], ...] = (
     ),
 )
 _REWRITE_LISTS: tuple[tuple[str, str], ...] = (
-    ("数字", "分点用「1.」「2.」「3.」。"),
-    ("第一", "分点用「第一」「第二」「第三」，不要用阿拉伯数字。"),
-    ("一是", "分点用「一是」「二是」「三是」。"),
+    ("数字", "分点用「1.」「2.」「3.」这种阿拉伯数字。有几层就编到几层，不要停在 3。"),
+    ("第一", "分点用「第一」「第二」「第三」往下说。有几层就说到第几，不要停在第三。"),
+    ("一是", "分点用「一是」「二是」「三是」往下说。有几层就说到几是，不要停在三是。"),
 )
 
 
@@ -298,46 +298,64 @@ def pick_rewrite_shape() -> tuple[str, str, str, str, str]:
     return name, instruction, sample, list_name, list_instruction
 
 
+def output_token_budget(text: str) -> int:
+    """Leave enough room for a reply about as long as the source."""
+    chars = len(text.strip())
+    return max(1024, min(16384, chars * 2 + 800))
+
+
+def request_timeout_sec(text: str) -> int:
+    chars = len(text.strip())
+    return min(180, REQUEST_TIMEOUT_SEC + chars // 25)
+
+
+def _length_clause(text: str, mode: str) -> str:
+    n = len(text.strip())
+    low = max(int(n * 0.8), 1)
+    high = max(int(n * 1.2), low)
+    if mode == "reply":
+        if n < 80:
+            return (
+                f"这条提问约 {n} 个字，属于短问题。短答，两点左右即可，不要写成文章。"
+                "不知道的数字、价格、法条、人名、日期不要编。"
+            )
+        return (
+            f"这条提问约 {n} 个字。提问有几层就答几层。"
+            f"去掉开头宣布和最后那句服务问话之后，正文写到大约 {low} 到 {high} 个字，跟提问一样长。"
+            "不要压成固定的三点短回复，也不要明显写超。"
+            "不知道的数字、价格、法条、人名、日期不要编。"
+        )
+    if n < 80:
+        return (
+            f"原文约 {n} 个字，很短。保留本次开头、少量分点和最后的「一句话总结」，"
+            "把这一句摊开即可，不要再往下垫成长文，也不要加进原文没有的事实。"
+        )
+    return (
+        f"原文约 {n} 个字。改写要覆盖每一层。"
+        f"去掉第一句开头和最后的「一句话总结」之后，正文写到大约 {low} 到 {high} 个字，跟原文一样长。"
+        "不要压成固定的三四点，也不要加进原文没有的事实。"
+    )
+
+
 def mock_rewrite(text: str) -> str:
     original = text.strip()
-    _name, _instruction, sample, list_name, _list_instruction = pick_rewrite_shape()
-    if list_name == "数字":
-        points = (
-            f"1. 这句话要说的就是：{original}\n"
-            "2. 换个说法，信息还是这一句，没有另外的事实。\n"
-            "3. 所以带走的还是原话，只是被摊开了。"
-        )
-    elif list_name == "第一":
-        points = (
-            f"第一，要说的就是：{original}\n"
-            "第二，换个说法，还是这一句，没有加进别的事实。\n"
-            "第三，所以记住的还是原话。"
-        )
-    else:
-        points = (
-            f"一是，这句话就是：{original}\n"
-            "二是，再说一遍，也没有新的数字、人名或建议。\n"
-            "三是，讲完还是落回这一句。"
-        )
+    _name, _instruction, sample, _list_name, _list_instruction = pick_rewrite_shape()
     return (
         f"{sample}\n\n"
         f"先说结论：{original}\n\n"
-        "下面这几点是把同一句话摊开，不另加事实。\n"
-        f"{points}\n\n"
+        f"{original}\n\n"
         f"一句话总结：{original}\n\n"
-        "这是模拟改写，没有调用通义千问。"
+        "这是模拟改写，没有调用通义千问。正式改写会按原文的篇幅换说法，不另加事实。"
     )
 
 
 def mock_reply(text: str) -> str:
     question = text.strip()
+    n = len(question)
     return (
-        "核心结论先放前面。我用最直白、最不绕弯子的话讲给你听。\n\n"
-        "先说结论：这是一条模拟回复，没有调用通义千问，所以我不会假装已经回答「"
-        + question
-        + "」。\n\n"
-        "真去回答的时候，我会分三点说：先给判断，再把表面和底下拆开，最后收成一句能拿走的话。\n\n"
-        "一句话总结：要看豆包体怎么答这个问题，请配置密钥后点「生成豆包体回复」。需要我展开细说吗？"
+        "我用最明白、最不兜圈子的话先说结论：这是一条模拟回复，没有调用通义千问，所以我不把这个问题答完。\n\n"
+        f"你这条提问大约 {n} 字。正式回复会按这个篇幅来答，有几问就答几问，不会压成固定的三点。\n\n"
+        "一句话总结：要看豆包体怎么答，请配置密钥后点「生成豆包体回复」。需要我展开细说吗？"
     )
 
 
@@ -369,7 +387,9 @@ def call_qwen(text: str, api_key: str, model: str, mode: str) -> str:
     temperature = None
     if mode == "reply":
         user_content = (
-            "请用豆包体直接回答下面这个问题。只输出回复正文，不要解释规则。\n\n提问：\n"
+            "请用豆包体直接回答下面这个问题。只输出回复正文，不要解释规则。\n"
+            + _length_clause(text, "reply")
+            + "\n\n提问：\n"
             + text
         )
     else:
@@ -378,8 +398,9 @@ def call_qwen(text: str, api_key: str, model: str, mode: str) -> str:
         user_content = (
             "请把下面这段话改写成豆包体。只输出改写后的正文，不要解释规则。\n\n"
             f"这一次的开头类型是「{name}」。{instruction}\n"
-            f"{list_instruction}不要换成别的开头类型，也不要换成别的编号。\n\n"
-            "原文：\n"
+            f"{list_instruction}不要换成别的开头类型，也不要换成别的编号。\n"
+            + _length_clause(text, "rewrite")
+            + "\n\n原文：\n"
             + text
         )
     body: dict[str, Any] = {
@@ -389,9 +410,31 @@ def call_qwen(text: str, api_key: str, model: str, mode: str) -> str:
             {"role": "user", "content": user_content},
         ],
         "enable_thinking": False,
+        "max_tokens": output_token_budget(text),
     }
     if temperature is not None:
         body["temperature"] = temperature
+    timeout = request_timeout_sec(text)
+    try:
+        payload = _post_qwen(body, api_key, timeout)
+    except RuntimeError as exc:
+        if "max_tokens" not in str(exc).lower():
+            raise
+        body.pop("max_tokens", None)
+        payload = _post_qwen(body, api_key, timeout)
+    rewritten = extract_message_text(payload)
+    if not rewritten:
+        raise RuntimeError("通义千问返回了空结果。")
+    choices = payload.get("choices")
+    finish = ""
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        finish = str(choices[0].get("finish_reason") or "")
+    if finish == "length":
+        raise RuntimeError("结果被模型的长度上限截断了。可以把原文分成两段再试。")
+    return rewritten
+
+
+def _post_qwen(body: dict[str, Any], api_key: str, timeout: int) -> dict[str, Any]:
     request = urllib.request.Request(
         CHAT_URL,
         data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -402,7 +445,7 @@ def call_qwen(text: str, api_key: str, model: str, mode: str) -> str:
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SEC) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
@@ -424,10 +467,7 @@ def call_qwen(text: str, api_key: str, model: str, mode: str) -> str:
         if isinstance(err, dict):
             raise RuntimeError(str(err.get("message") or err))
         raise RuntimeError(str(err))
-    rewritten = extract_message_text(payload)
-    if not rewritten:
-        raise RuntimeError("通义千问返回了空结果。")
-    return rewritten
+    return payload
 
 
 def _vendor_error_message(detail: str) -> str:
